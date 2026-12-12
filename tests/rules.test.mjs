@@ -2,7 +2,7 @@
 // When an AI change adds or changes a rule, it adds a check here.
 import {
   create, step, hash, next, reachedMilestones, command, canPlace, popOf, popCap, findPath, idx, get,
-  KINDS, MAP, U, CARRY, GATHER_TICKS,
+  KINDS, MAP, U, CARRY, GATHER_TICKS, TOWER_EVERY, SHOT_DMG, passable,
 } from "../game/sim.js";
 
 let ok = true;
@@ -113,5 +113,65 @@ function quiet(seed = 1) {
   const vs = mine(x, "villager").map((v) => v.id);
   for (let i = 0; i < 900; i++) { const inp = { cmds: i === 3 ? [{ t: "move", ids: vs, x: 15000, y: 9000 }] : [] }; step(x, inp); step(y, inp); }
   check("same inputs give the same game, the computer player included", hash(x) === hash(y));
+}
+/* ---------- walls and towers (idea by @pbrudny) ---------- */
+const isWall = (s, x, y) => !!s.wall[idx(x, y)];
+{
+  const a = create(5), b = create(5);
+  check("walls and towers: the same seed gives the same layout", a.wall.join() === b.wall.join() && JSON.stringify(a.towers) === JSON.stringify(b.towers));
+  check("walls and towers: there are walls and 1-3 towers, each tower on a wall", a.wall.some((w) => w) && a.towers.length >= 1 && a.towers.length <= 3 && a.towers.every((t) => isWall(a, t.x, t.y)));
+  let mirrored = true;
+  for (let y = 0; y < MAP; y++) for (let x = 0; x < MAP; x++) if (isWall(a, x, y) !== isWall(a, MAP - 1 - x, MAP - 1 - y)) mirrored = false;
+  check("walls are mirrored, so both sides are fair", mirrored);
+  check("nobody can walk or build on a wall", !passable(a, idx(14, 8)) && !canPlace(a, "house", 14, 7));
+}
+for (const seed of [1, 2, 3, 42, 1000, 8919]) {
+  const s = create(seed);
+  const startFree = s.ents.filter((e) => e.kind === "villager").every((v) => passable(s, idx(Math.floor(v.x / U), Math.floor(v.y / U))));
+  const redTc = s.ents.find((e) => e.owner === 1 && e.kind === "tc");
+  const path = findPath(s, 7, 5, (x, y) => x >= redTc.x - 1 && x <= redTc.x + 3 && y >= redTc.y - 1 && y <= redTc.y + 3);
+  let nearWall = false;
+  for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) if (isWall(s, x, y) || isWall(s, MAP - 1 - x, MAP - 1 - y)) nearWall = true;
+  check(`seed ${seed}: walls do not block the start, the base area or the way to Red`, startFree && path !== null && !nearWall);
+}
+{
+  const s = quiet();
+  const v = mine(s, "villager")[0];
+  command(s, 0, { t: "move", ids: [v.id], x: 15500, y: 8500 });   // the middle of a wall
+  let onWall = false;
+  for (let i = 0; i < 200; i++) { step(s); if (isWall(s, Math.floor(v.x / U), Math.floor(v.y / U))) onWall = true; }
+  const tx = Math.floor(v.x / U), ty = Math.floor(v.y / U);
+  check("a villager sent into a wall stops next to it and never walks through", !onWall && !v.order && Math.abs(tx - 15) <= 1 && Math.abs(ty - 8) <= 1);
+}
+{
+  const s = quiet();
+  s.towers = []; s.shots = [{ x: 10500, y: 14500, dx: 1, dy: 0 }];   // flying east towards the wall at x = 13
+  const shot = s.shots[0];
+  let maxX = 0, steps = 0;
+  while (s.shots.includes(shot) && steps < 100) { step(s); steps++; if (s.shots.includes(shot)) maxX = Math.max(maxX, shot.x); }
+  check("an ember goes out when it reaches a wall", !s.shots.includes(shot) && maxX < 13000 && steps < 30);
+}
+{
+  const s = quiet();
+  const fired = [];
+  for (let i = 0; i < 100; i++) { const t = s.tick; step(s); if (s.events.some((e) => e.k === "fire")) fired.push(t); }
+  check("towers fire on a steady rhythm, every TOWER_EVERY steps", fired.length === 5 && fired.every((t, i) => t === i * TOWER_EVERY));
+  const f = quiet(); step(f);
+  check("each tower throws one ember per volley", f.shots.length === f.towers.length);
+}
+{
+  const s = quiet();
+  s.towers = [];
+  const v = mine(s, "villager")[0];
+  v.x = 11500; v.y = 14500; v.order = null;
+  s.shots = [{ x: 9500, y: 14500, dx: 1, dy: 0 }];
+  run(s, 20);
+  check("an ember that touches a unit burns it gently and goes out", v.hp === KINDS.villager.hp - SHOT_DMG && s.shots.length === 0);
+}
+{
+  const x = create(77), y = create(77);
+  const vs = mine(x, "villager").map((v) => v.id);
+  for (let i = 0; i < 600; i++) { const inp = { cmds: i === 2 ? [{ t: "move", ids: vs, x: 11500, y: 14500 }] : [] }; step(x, inp); step(y, inp); }
+  check("walls, tower shots and burns replay exactly with the same seed and inputs", hash(x) === hash(y) && JSON.stringify(x.shots) === JSON.stringify(y.shots));
 }
 process.exit(ok ? 0 : 1);

@@ -1,6 +1,6 @@
 // Draws the state: an isometric map on a 2D canvas, with Ember Realms' baked low-poly sprites (game/art).
 // Reads the state, never changes it. Team colours are painted onto each sprite's mask at load time.
-import { MAP, U, KINDS, COLORS, canPlace, isUnit, TICK_RATE } from "./sim.js";
+import { MAP, U, KINDS, COLORS, canPlace, isUnit, TICK_RATE, SHOT_SPEED } from "./sim.js";
 import { SCALE, UNITS, OBJECTS } from "./atlas.js";
 
 export const HW = 32, HH = 16;               // half a tile's width and height on screen (a 64 x 32 diamond)
@@ -69,6 +69,7 @@ export function createView(canvas) {
     if (e.k === "dead" && isUnit(e)) corpses.push({ kind: e.kind, owner: e.owner, x: e.x / U, y: e.y / U, d: dirOf(e.fx, e.fy), t: 0 });
     else if (e.k === "dead") for (let i = 0; i < 26; i++) sparks.push(spark(e.x / U + 0.5, e.y / U + 0.5, i % 2 ? "#e0763a" : "#6b625a", 1.6));
     else if (e.k === "hit" && e.building) for (let i = 0; i < 3; i++) sparks.push(spark(e.x / U + 0.5, e.y / U + 0.5, "#c9a774", 0.8));
+    else if (e.k === "burn") for (let i = 0; i < 8; i++) sparks.push(spark(e.x / U, e.y / U, i % 2 ? "#ff9a2e" : "#ffe27a", 0.9));
     else if (e.k === "felled") { const x = e.tile % MAP, y = (e.tile / MAP) | 0; for (let i = 0; i < 10; i++) sparks.push(spark(x + 0.5, y + 0.5, "#5f8a3a", 1)); }
   }
   function spark(x, y, color, power) {
@@ -133,6 +134,17 @@ export function createView(canvas) {
       const x = i % MAP, y = (i / MAP) | 0, p = iso(x + 0.5 + (hash(y, x) - 0.5) * 0.3, y + 0.5 + (hash(x + 7, y) - 0.5) * 0.3);
       if (onScreen(p)) list.push({ d: x + y + (s.wood[i] ? 1 : 0.4), f: () => sprite("objects", s.wood[i] ? `tree${(hash(x, y) * 8) | 0}` : "stump", p.x, p.y) });
     }
+    for (let i = 0; i < MAP * MAP; i++) {   // stone walls; a tower stands on some wall tiles
+      if (!s.wall[i]) continue;
+      const x = i % MAP, y = (i / MAP) | 0;
+      if (!onScreen(iso(x + 0.5, y + 0.5))) continue;
+      const tower = s.towers.find((t) => t.x === x && t.y === y);
+      list.push({ d: x + y + 1, f: () => (tower ? drawTower(tower) : stoneBlock(x, y, 1, 18, 0)) });
+    }
+    for (const sh of s.shots) {   // embers, eased between steps
+      const back = (1 - alpha) * SHOT_SPEED, q = { x: (sh.x - sh.dx * back) / U, y: (sh.y - sh.dy * back) / U };
+      list.push({ d: q.x + q.y + 0.1, f: () => drawEmber(iso(q.x, q.y)) });
+    }
     for (const e of s.ents) {
       const k = KINDS[e.kind];
       if (isUnit(e)) {
@@ -183,6 +195,36 @@ export function createView(canvas) {
     }
   }
 
+  // A raised stone block on tile (x, y): inset by `pad` tiles, `h` pixels tall, with mortar lines on the sides.
+  function stoneBlock(x, y, w, h, pad) {
+    const a = iso(x + pad, y + w - pad), b = iso(x + w - pad, y + w - pad), c = iso(x + w - pad, y + pad);
+    const face = (p, q, fill) => {
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(q.x, q.y - h); ctx.lineTo(p.x, p.y - h); ctx.closePath();
+      ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = "#3b352e"; ctx.lineWidth = 1; ctx.stroke();
+      ctx.beginPath();
+      for (let r = 1; r < h / 6; r++) { ctx.moveTo(p.x, p.y - r * 6); ctx.lineTo(q.x, q.y - r * 6); }
+      ctx.stroke();
+    };
+    face(a, b, "#7d766c"); face(b, c, "#615b53");
+    const top = [iso(x + pad, y + pad), c, b, a];
+    ctx.beginPath(); top.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y - h) : ctx.moveTo(p.x, p.y - h))); ctx.closePath();
+    ctx.fillStyle = "#a59e92"; ctx.fill(); ctx.strokeStyle = "#3b352e"; ctx.stroke();
+  }
+  function drawTower(t) {
+    stoneBlock(t.x, t.y, 1, 18, 0);
+    ctx.save(); ctx.translate(0, -18); stoneBlock(t.x, t.y, 1, 22, 0.2); ctx.restore();
+    const p = iso(t.x + 0.5, t.y + 0.5), flick = 1 + Math.sin(time * 9 + t.x) * 0.15;
+    ctx.fillStyle = "rgba(255,140,40,.35)"; ctx.beginPath(); ctx.arc(p.x, p.y - 46, 9 * flick, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ff9a2e"; ctx.beginPath(); ctx.arc(p.x, p.y - 46, 5 * flick, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ffe27a"; ctx.beginPath(); ctx.arc(p.x, p.y - 47, 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+  function drawEmber(p) {
+    const r = 1 + Math.sin(time * 14) * 0.2;
+    ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.beginPath(); ctx.ellipse(p.x, p.y, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(255,120,30,.4)"; ctx.beginPath(); ctx.arc(p.x, p.y - 16, 10 * r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ff8a24"; ctx.beginPath(); ctx.arc(p.x, p.y - 16, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ffe58a"; ctx.beginPath(); ctx.arc(p.x, p.y - 17, 3, 0, Math.PI * 2); ctx.fill();
+  }
   function drawUnit(e, p, ui) {
     const selected = ui.sel.has(e.id);
     ctx.fillStyle = "rgba(0,0,0,.22)"; ctx.beginPath(); ctx.ellipse(p.x, p.y, 9, 4.5, 0, 0, Math.PI * 2); ctx.fill();

@@ -2,10 +2,29 @@
 // and that milestones stay reachable. When the rules change, the bot may need to change too.
 // usage: node bot.js [--games 20] [--minutes 5]
 // The bot plays you (player 0) with the computer player's own logic in its "rush" style, sending normal commands.
-import { create, step, reachedMilestones, milestones, aiCommands, TICK_RATE } from "./game/sim.js";
+import { create, step, reachedMilestones, milestones, aiCommands, isUnit, passable, inside, idx, TICK_RATE, U } from "./game/sim.js";
+
+// Units with a tower's ember coming at them step one tile to the side. (Walls need nothing here: paths go around them.)
+function dodges(s) {
+  const cmds = [];
+  for (const u of s.ents) {
+    if (u.owner !== 0 || !isUnit(u) || u.order?.t === "move" || cmds.length >= 5) continue;
+    const sh = s.shots.find((sh) => {
+      const along = (u.x - sh.x) * sh.dx + (u.y - sh.y) * sh.dy, across = Math.abs((u.x - sh.x) * sh.dy - (u.y - sh.y) * sh.dx);
+      return along >= -300 && along <= 2500 && across < 800;
+    });
+    if (!sh) continue;
+    const tx = Math.floor(u.x / U), ty = Math.floor(u.y / U);
+    for (const side of [1, -1]) {   // perpendicular to the shot (all shots fly straight along a row or column)
+      const nx = tx + side * Math.abs(sh.dy), ny = ty + side * Math.abs(sh.dx);
+      if (inside(nx, ny) && passable(s, idx(nx, ny))) { cmds.push({ t: "move", ids: [u.id], x: nx * U + U / 2, y: ny * U + U / 2 }); break; }
+    }
+  }
+  return cmds;
+}
 
 export function botInput(s) {
-  return { cmds: s.tick % 10 === 0 ? aiCommands(s, 0, "rush") : [] };
+  return { cmds: [...dodges(s), ...(s.tick % 10 === 0 ? aiCommands(s, 0, "rush") : [])] };
 }
 
 // Plays one game; records the inputs so the game can be replayed exactly.

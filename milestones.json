@@ -12,6 +12,6 @@
   {
     "id": "victory",
     "name": "Burn every enemy building",
-    "minSeconds": 60
+    "minSeconds": 50
   }
 ]

@@ -68,6 +68,8 @@ function drawMini() {
   mctx.fillStyle = "#4f7533"; mctx.fillRect(0, 0, MAP, MAP);
   mctx.fillStyle = "#2f4a22";
   for (let i = 0; i < MAP * MAP; i++) if (s.wood[i]) mctx.fillRect(i % MAP, (i / MAP) | 0, 1, 1);
+  mctx.fillStyle = "#9a948a";   // stone walls
+  for (let i = 0; i < MAP * MAP; i++) if (s.wall[i]) mctx.fillRect(i % MAP, (i / MAP) | 0, 1, 1);
   for (const e of s.ents) {
     const k = KINDS[e.kind];
     mctx.fillStyle = e.owner === 0 ? "#60a5fa" : e.owner === 1 ? "#f87171" : "#d6a84a";

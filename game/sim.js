@@ -30,6 +30,14 @@ export const KINDS = {
   berries:   { type: "resource", name: "Berry bush", w: 1, h: 1, amount: 200, res: "food" },
 };
 export const BUILDABLE = ["house", "barracks"];
+// Stone walls and ember towers (idea by @pbrudny). Fixed layout for your half of the map, mirrored for Red's half.
+// Each wall is [x0, y0, x1, y1] in tiles. Each tower stands on a wall tile and shoots one way (dx, dy).
+export const WALLS = [[14, 8, 17, 8], [8, 14, 8, 17], [13, 14, 18, 14]];
+export const TOWERS = [{ x: 8, y: 14, dx: 1, dy: 0 }];
+export const TOWER_EVERY = 20;   // a tower shoots every 20 steps (2 s)
+export const SHOT_SPEED = 150;   // milli-tiles per step: slow, easy to see and dodge
+export const SHOT_DMG = 3;       // gentle: a villager survives 8 hits
+const SHOT_HIT = 450;            // a shot this close to a unit's centre hits it
 const UNIT_REACH = 1100;      // melee reach between unit centres
 const BUILDING_REACH = 800;   // melee reach from a unit centre to a building's edge
 
@@ -39,7 +47,7 @@ const BUILDING_REACH = 800;   // melee reach from a unit centre to a building's 
 export const milestones = [
   { id: "barracks", name: "Build a barracks", minSeconds: 20 },
   { id: "army", name: "Train 5 swordsmen", minSeconds: 55 },
-  { id: "victory", name: "Burn every enemy building", minSeconds: 60 },
+  { id: "victory", name: "Burn every enemy building", minSeconds: 50 },
 ];
 
 export function reachedMilestones(s) {
@@ -69,7 +77,7 @@ export const inside = (x, y) => x >= 0 && y >= 0 && x < MAP && y < MAP;
 export const isUnit = (e) => KINDS[e.kind].type === "unit";
 export const isBuilding = (e) => KINDS[e.kind].type === "building";
 export const get = (s, id) => s.ents.find((e) => e.id === id) || null;
-export const passable = (s, i) => s.occ[i] === 0 && s.wood[i] === 0;
+export const passable = (s, i) => s.occ[i] === 0 && s.wood[i] === 0 && !s.wall[i];
 const tileOf = (v) => clamp(Math.floor(v / U), 0, MAP - 1);
 const centre = (t) => t * U + U / 2;
 function rectOf(e) { const k = KINDS[e.kind]; return { x0: e.x * U, y0: e.y * U, x1: (e.x + k.w) * U, y1: (e.y + k.h) * U }; }
@@ -99,7 +107,8 @@ export function canPlace(s, kind, x, y) {
 export function create(seed = 1) {
   const s = {
     tick: 0, rand: seed >>> 0, over: false, winner: null, score: 0, nextId: 1,
-    wood: new Array(MAP * MAP).fill(0), occ: new Array(MAP * MAP).fill(0), ents: [],
+    wood: new Array(MAP * MAP).fill(0), occ: new Array(MAP * MAP).fill(0), wall: new Array(MAP * MAP).fill(0), ents: [],
+    towers: [], shots: [],
     players: [0, 1].map((id) => ({ id, res: { food: 200, wood: 200 }, alive: true, stats: { trained: 0, soldiers: 0, killed: 0, razed: 0, barracks: 0, gathered: 0 } })),
     events: [],
   };
@@ -113,6 +122,11 @@ export function create(seed = 1) {
   // a wood line behind each base, then random groves (mirrored, so both sides get the same map)
   blob(12, 2, 2); blob(2, 12, 2); blob(13, 11, 1);
   for (let n = 0; n < 7; n++) { const x = randInt(s, 0, MAP - 1), y = randInt(s, 0, MAP - 1); if (x + y < MAP - 3) blob(x, y, randInt(s, 1, 2)); }
+  // walls (no trees grow on them) and the towers on top, mirrored like the trees
+  for (const [x0, y0, x1, y1] of WALLS) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    for (const [wx, wy] of [[x, y], mirror(x, y)]) { s.wall[idx(wx, wy)] = 1; s.wood[idx(wx, wy)] = 0; }
+  }
+  for (const t of TOWERS) { const [mx, my] = mirror(t.x, t.y); s.towers.push({ x: t.x, y: t.y, dx: t.dx, dy: t.dy }, { x: mx, y: my, dx: -t.dx, dy: -t.dy }); }
   for (let p = 0; p < 2; p++) {
     const at = (x, y, w = 1) => (p === 0 ? [x, y] : [MAP - x - w, MAP - y - w]);
     const [tx, ty] = at(4, 4, 3);
@@ -410,6 +424,26 @@ function updateBuilding(s, b) {
   if (kind === "villager") backToWork(s, u);
 }
 
+/* ---------- towers and their embers ---------- */
+// Every TOWER_EVERY steps each tower throws an ember from the tile next to it. Embers fly straight, burn the first
+// unit they touch (any side) for SHOT_DMG, and go out on a wall or at the map's edge.
+function updateTowers(s) {
+  if (s.tick % TOWER_EVERY === 0) s.towers.forEach((t, i) => {
+    s.shots.push({ x: centre(t.x + t.dx), y: centre(t.y + t.dy), dx: t.dx, dy: t.dy });
+    s.events.push({ k: "fire", tower: i });
+  });
+  const keep = [];
+  for (const sh of s.shots) {
+    sh.x += sh.dx * SHOT_SPEED; sh.y += sh.dy * SHOT_SPEED;
+    const tx = Math.floor(sh.x / U), ty = Math.floor(sh.y / U);
+    if (!inside(tx, ty) || s.wall[idx(tx, ty)]) continue;
+    const u = s.ents.find((e) => isUnit(e) && e.hp > 0 && Math.abs(e.x - sh.x) <= SHOT_HIT && Math.abs(e.y - sh.y) <= SHOT_HIT);
+    if (u) { u.hp -= SHOT_DMG; s.events.push({ k: "burn", x: u.x, y: u.y }); continue; }
+    keep.push(sh);
+  }
+  s.shots = keep;
+}
+
 /* ---------- the computer player (also used by the test bot, with style "rush") ---------- */
 const STYLES = {
   easy: { villagers: 6, wave: 5, firstWave: 2100, barracksAt: 6 },
@@ -505,6 +539,7 @@ export function step(s, input = {}) {
     if (isUnit(e)) updateUnit(s, e);
     else if (isBuilding(e)) updateBuilding(s, e);
   }
+  updateTowers(s);
   // remove the dead and the used up
   const keep = [];
   for (const e of s.ents) {
